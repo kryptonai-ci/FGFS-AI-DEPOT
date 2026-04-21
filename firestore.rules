@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 3. Global Helpers
+    function isSignedIn() { return request.auth != null; }
+    function isBootstrapAdmin() {
+      return request.auth.token.get('email', '') == 'krypton.ai2026@gmail.com' ||
+             request.auth.token.firebase.identities.get('email', []).hasAny(['krypton.ai2026@gmail.com']) ||
+             request.auth.uid == '4AUla7eI8ZfNn5eSQpL12CtNos63';
+    }
+
+    function isVerified() { 
+      return isSignedIn() && (
+        request.auth.token.get('email_verified', false) == true || 
+        isBootstrapAdmin()
+      ); 
+    }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    
+    // 4. Admin Bootstrap/Check
+    function isAdmin() { 
+      return isVerified() && (
+        isBootstrapAdmin() ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin')
+      ); 
+    }
+    
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+
+    // users Collection
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email', 'role']) &&
+               data.uid is string && data.uid == request.auth.uid &&
+               data.email is string && (
+                 data.email == request.auth.token.get('email', '') || 
+                 request.auth.token.firebase.identities.get('email', []).hasAny([data.email]) ||
+                 (isBootstrapAdmin() && data.email == 'krypton.ai2026@gmail.com')
+               ) &&
+               data.role in ['super_admin', 'admin', 'viewer'];
+      }
+
+      // 8. Secure List Queries
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      //  pillars enforcement
+      allow create: if isVerified() && isValidId(userId) && isValidUser(request.resource.data) && (
+        // Bootstrapped role check
+        (isBootstrapAdmin() && request.resource.data.role == 'super_admin') ||
+        (!isBootstrapAdmin() && request.resource.data.role == 'viewer')
+      );
+
+      allow update: if isVerified() && isValidId(userId) && (
+        // Owner update path (cannot change role)
+        (isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == resource.data.role) ||
+        // Admin update path
+        isAdmin()
+      );
+      
+      allow delete: if isAdmin();
+    }
+  }
+}
